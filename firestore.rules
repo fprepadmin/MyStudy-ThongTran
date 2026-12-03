@@ -1,0 +1,571 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures for
+// MyStudy (strictly per-user private data, authenticated allowlisted owner-only):
+//
+// Collection: users/{userId}/profile
+// Document ID: 'main' (singleton profile document per user)
+// Fields:
+//   - displayName: string (required, 1..100 chars) - User display name
+//   - nickname: string (required, 0..100 chars) - Short nickname for AI coach
+//   - targetGoal: string (required, 0..300 chars) - Study target goal
+//   - dailyGoalExams: number (required, 1..20) - Daily exam goal count
+//   - dailyGoalMinutes: number (required, 1..600) - Daily study minutes goal
+//   - aiTone: string (required, in ['friendly', 'strict', 'humorous']) - AI tone
+//   - favoriteSubjects: list (required, max 30 items) - Favorite subject names
+//   - streak: map (required, exact keys: current, longest, lastActiveDate, activeDates)
+//       - current: number (0..10000)
+//       - longest: number (0..10000)
+//       - lastActiveDate: string (YYYY-MM-DD, 10 chars) or null
+//       - activeDates: list (max 1000 items)
+//   - xp: number (required, 0..10000000) - Experience points
+//   - level: number (required, 1..10000) - Current level
+//   - upcomingExam: map (optional, nullable, keys: title, examDate, optional examEndDate, category, subjects, optional dailySchedule, optional scoreGoal)
+//       - title: string (required, 1..200 chars)
+//       - examDate: string (required, YYYY-MM-DD, 10 chars)
+//       - examEndDate: string (optional, nullable, 0..20 chars)
+//       - category: string (required, in ['KTGK', 'KTCK', 'THPTQG', 'THI_THU', 'ON_TAP', 'DE_CUONG', 'CHUYEN_DE', 'KHAC'])
+//       - subjects: list (required, max 12 items)
+//       - dailySchedule: list (optional, nullable, max 14 items)
+//       - scoreGoal: string (optional, nullable, 0..200 chars)
+//
+// Collection: users/{userId}/exams
+// Document ID: {examId}
+// Fields:
+//   - id: string (required, immutable, == examId, 1..128 chars)
+//   - title: string (required, 1..300 chars)
+//   - description: string (optional, 0..2000 chars)
+//   - category: string (required, in ['KTGK', 'KTCK', 'THPTQG', 'THI_THU', 'ON_TAP', 'DE_CUONG', 'CHUYEN_DE', 'KHAC'])
+//   - subject: string (required, 1..100 chars)
+//   - durationMinutes: number (required, 1..300)
+//   - questions: list (required, max 200 items)
+//   - tags: list (optional, max 30 items)
+//   - createdAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+//   - updatedAt: string (required, ISO 8601 date string, max 40 chars)
+//
+// Collection: users/{userId}/attempts
+// Document ID: {attemptId}
+// Fields:
+//   - id: string (required, immutable, == attemptId, 1..128 chars)
+//   - examId: string (required, immutable, 1..128 chars)
+//   - examTitle: string (required, immutable, 1..300 chars)
+//   - examCategory: string (required, immutable, in ['KTGK', 'KTCK', 'THPTQG', 'THI_THU', 'ON_TAP', 'DE_CUONG', 'CHUYEN_DE', 'KHAC'])
+//   - examSubject: string (required, immutable, 1..100 chars)
+//   - attemptNumber: number (required, immutable, 1..10000)
+//   - score: number (required, immutable, 0..10)
+//   - correctCount: number (required, immutable, 0..totalQuestions)
+//   - totalQuestions: number (required, immutable, 1..200)
+//   - durationSeconds: number (required, immutable, 0..86400)
+//   - allowedSeconds: number (required, immutable, 1..86400)
+//   - answers: map (required, immutable, max 200 entries)
+//   - topicStats: map (required, immutable, max 100 entries)
+//   - aiFeedback: string (optional, mutable for caching AI feedback, 0..20000 chars)
+//   - startedAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+//   - completedAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+//
+// Collection: users/{userId}/goals
+// Document ID: {goalId}
+// Fields:
+//   - id: string (required, immutable, == goalId, 1..200 chars)
+//   - title: string (required, 1..200 chars)
+//   - type: string (required, in ['exam_count', 'score_target', 'topic_practice', 'custom'])
+//   - target: number (required, > 0 and <= 1000)
+//   - deadline: string (required, YYYY-MM-DD, 10 chars)
+//   - createdAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+//   - createdBy: string (required, immutable, in ['lumi', 'user'])
+//   - status: string (required, in ['active', 'completed', 'archived'])
+//   - description: string (optional, 0..1000 chars)
+//   - reason: string (optional, 0..1000 chars)
+//   - subject: string (optional, 0..100 chars)
+//   - topic: string (optional, 0..150 chars)
+//   - examId: string (optional, 0..200 chars)
+//   - examIds: list (optional, max 20 items)
+//   - category: string (optional, in ['KTGK', 'KTCK', 'THPTQG', 'THI_THU', 'ON_TAP', 'DE_CUONG', 'CHUYEN_DE', 'KHAC'])
+//   - completedAt: string (optional, ISO 8601 date string, max 40 chars)
+//
+// Collection: users/{userId}/topicBanks
+// Document ID: {bankId}
+// Fields:
+//   - id: string (required, immutable, == bankId, 1..200 chars)
+//   - name: string (required, 1..300 chars)
+//   - subject: string (required, 1..100 chars)
+//   - description: string (optional, 0..1000 chars)
+//   - questions: list (required, max 500 items)
+//   - createdAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+//   - updatedAt: string (required, ISO 8601 date string, max 40 chars)
+//
+// Collection: users/{userId}/moodLogs
+// Document ID: {dateId} (YYYY-MM-DD)
+// Fields:
+//   - id: string (required, immutable, == dateId, YYYY-MM-DD, 10 chars)
+//   - date: string (required, immutable, YYYY-MM-DD, 10 chars)
+//   - mood: string (required, in ['great', 'good', 'okay', 'tired', 'stressed'])
+//   - note: string (optional, 0..1000 chars)
+//   - lumiReply: string (optional, 0..5000 chars)
+//   - createdAt: string (required, ISO 8601 date string, max 40 chars)
+//
+// Collection: users/{userId}/mistakes
+// Document ID: {mistakeId}
+// Fields:
+//   - id: string (required, immutable, == mistakeId, 1..250 chars)
+//   - examId: string (required, immutable, 1..200 chars)
+//   - examTitle: string (required, 1..300 chars)
+//   - subject: string (required, 1..100 chars)
+//   - topic: string (required, 1..200 chars)
+//   - question: map (required, max 30 keys)
+//   - lastUserAnswer: string (required, 0..2000 chars)
+//   - wrongCount: number (required, 1..1000)
+//   - status: string (required, in ['active', 'mastered'])
+//   - personalNote: string (optional, 0..2000 chars)
+//   - lastWrongAt: string (required, ISO 8601 date string, max 40 chars)
+//   - masteredAt: string (optional, ISO 8601 date string, max 40 chars)
+//   - createdAt: string (required, immutable, ISO 8601 date string, max 40 chars)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user signed in via Google with a verified allowlisted email
+    function isAllowedEmail() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.firebase.sign_in_provider == 'google.com' &&
+        request.auth.token.email in [
+          'thongtnmfct31178@gmail.com',
+          'bythongtran@gmail.com'
+        ];
+    }
+
+    // Check if the authenticated user owns the path and is on the email allowlist
+    function isAllowedOwner(userId) {
+      return isOwner(userId) && isAllowedEmail();
+    }
+
+    // Verify UID hasn't been tampered with on create (when uid field is used)
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update (when uid field is used)
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length on a field
+    function validStringLength(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen;
+    }
+
+    // Validate optional string (absent, null, or string within length bounds)
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        validStringLength(data[field], minLen, maxLen);
+    }
+
+    // Validate list with max size
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    // Validate optional list (absent, null, or list within max size)
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidList(data[field], maxSize);
+    }
+
+    // Validate map with max entry count
+    function isValidBoundedMap(val, maxSize) {
+      return val is map && val.size() <= maxSize;
+    }
+
+    // Validate number within inclusive range
+    function isNumberInRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    // Validate ISO 8601 date string format (YYYY-MM-DDTHH:MM:SS...)
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 40 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})?$");
+    }
+
+    // Validate YYYY-MM-DD date string format
+    function isValidLocalDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() == 10 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$");
+    }
+
+    // Validate allowed exam category enum
+    function isValidExamCategory(category) {
+      return category in ['KTGK', 'KTCK', 'THPTQG', 'THI_THU', 'ON_TAP', 'DE_CUONG', 'CHUYEN_DE', 'KHAC'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    // Validate nested streak map inside UserProfile
+    function isValidStreak(streak) {
+      return streak is map &&
+        streak.keys().hasAll(['current', 'longest', 'lastActiveDate', 'activeDates']) &&
+        streak.keys().hasOnly(['current', 'longest', 'lastActiveDate', 'activeDates']) &&
+        isNumberInRange(streak.current, 0, 10000) &&
+        isNumberInRange(streak.longest, 0, 10000) &&
+        (streak.lastActiveDate == null || isValidLocalDateString(streak.lastActiveDate)) &&
+        isValidList(streak.activeDates, 1000);
+    }
+
+    // Validate optional nested upcomingExam map inside UserProfile
+    function isValidUpcomingExam(exam) {
+      return exam is map &&
+        exam.keys().hasAll(['title', 'examDate', 'category', 'subjects']) &&
+        exam.keys().hasOnly([
+          'title', 'examDate', 'examEndDate', 'category',
+          'subjects', 'dailySchedule', 'scoreGoal'
+        ]) &&
+        validStringLength(exam.title, 1, 200) &&
+        isValidLocalDateString(exam.examDate) &&
+        isValidOptionalString(exam, 'examEndDate', 0, 20) &&
+        isValidExamCategory(exam.category) &&
+        isValidList(exam.subjects, 12) &&
+        isValidOptionalList(exam, 'dailySchedule', 14) &&
+        isValidOptionalString(exam, 'scoreGoal', 0, 200);
+    }
+
+    // Validate UserProfile document
+    function isValidProfile(data) {
+      let requiredFields = [
+        'displayName', 'nickname', 'targetGoal',
+        'dailyGoalExams', 'dailyGoalMinutes', 'aiTone',
+        'favoriteSubjects', 'streak', 'xp', 'level'
+      ];
+      let allowedFields = [
+        'displayName', 'nickname', 'targetGoal',
+        'dailyGoalExams', 'dailyGoalMinutes', 'aiTone',
+        'favoriteSubjects', 'streak', 'xp', 'level',
+        'upcomingExam'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        validStringLength(data.displayName, 1, 100) &&
+        validStringLength(data.nickname, 0, 100) &&
+        validStringLength(data.targetGoal, 0, 300) &&
+        isNumberInRange(data.dailyGoalExams, 1, 20) &&
+        isNumberInRange(data.dailyGoalMinutes, 1, 600) &&
+        data.aiTone in ['friendly', 'strict', 'humorous'] &&
+        isValidList(data.favoriteSubjects, 30) &&
+        isValidStreak(data.streak) &&
+        isNumberInRange(data.xp, 0, 10000000) &&
+        isNumberInRange(data.level, 1, 10000) &&
+        (!('upcomingExam' in data) || data.upcomingExam == null || isValidUpcomingExam(data.upcomingExam));
+    }
+
+    // Validate Exam document
+    function isValidExam(data, examId) {
+      let requiredFields = [
+        'id', 'title', 'category', 'subject',
+        'durationMinutes', 'questions', 'createdAt', 'updatedAt'
+      ];
+      let allowedFields = [
+        'id', 'title', 'description', 'category', 'subject',
+        'durationMinutes', 'questions', 'tags', 'createdAt', 'updatedAt'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        validStringLength(data.id, 1, 128) &&
+        data.id == examId &&
+        validStringLength(data.title, 1, 300) &&
+        isValidOptionalString(data, 'description', 0, 2000) &&
+        isValidExamCategory(data.category) &&
+        validStringLength(data.subject, 1, 100) &&
+        isNumberInRange(data.durationMinutes, 1, 300) &&
+        isValidList(data.questions, 200) &&
+        isValidOptionalList(data, 'tags', 30) &&
+        isValidDateString(data.createdAt) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    // Validate ExamAttempt document
+    function isValidAttempt(data, attemptId) {
+      let requiredFields = [
+        'id', 'examId', 'examTitle', 'examCategory', 'examSubject',
+        'attemptNumber', 'score', 'correctCount', 'totalQuestions',
+        'durationSeconds', 'allowedSeconds', 'answers', 'topicStats',
+        'startedAt', 'completedAt'
+      ];
+      let allowedFields = [
+        'id', 'examId', 'examTitle', 'examCategory', 'examSubject',
+        'attemptNumber', 'score', 'correctCount', 'totalQuestions',
+        'durationSeconds', 'allowedSeconds', 'answers', 'topicStats',
+        'aiFeedback', 'startedAt', 'completedAt'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        validStringLength(data.id, 1, 128) &&
+        data.id == attemptId &&
+        validStringLength(data.examId, 1, 128) &&
+        validStringLength(data.examTitle, 1, 300) &&
+        isValidExamCategory(data.examCategory) &&
+        validStringLength(data.examSubject, 1, 100) &&
+        isNumberInRange(data.attemptNumber, 1, 10000) &&
+        isNumberInRange(data.score, 0, 10) &&
+        isNumberInRange(data.totalQuestions, 1, 200) &&
+        isNumberInRange(data.correctCount, 0, data.totalQuestions) &&
+        isNumberInRange(data.durationSeconds, 0, 86400) &&
+        isNumberInRange(data.allowedSeconds, 1, 86400) &&
+        isValidBoundedMap(data.answers, 200) &&
+        isValidBoundedMap(data.topicStats, 100) &&
+        isValidOptionalString(data, 'aiFeedback', 0, 20000) &&
+        isValidDateString(data.startedAt) &&
+        isValidDateString(data.completedAt);
+    }
+
+    // Validate StudyGoal document
+    function isValidGoal(data, goalId) {
+      let requiredFields = [
+        'id', 'title', 'type', 'target', 'deadline',
+        'createdAt', 'createdBy', 'status'
+      ];
+      let allowedFields = [
+        'id', 'title', 'type', 'target', 'deadline',
+        'createdAt', 'createdBy', 'status',
+        'description', 'reason', 'subject', 'topic',
+        'examId', 'examIds', 'category', 'completedAt'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        validStringLength(data.id, 1, 200) &&
+        data.id == goalId &&
+        validStringLength(data.title, 1, 200) &&
+        data.type in ['exam_count', 'score_target', 'topic_practice', 'custom'] &&
+        data.target is number && data.target > 0 && data.target <= 1000 &&
+        isValidLocalDateString(data.deadline) &&
+        isValidDateString(data.createdAt) &&
+        data.createdBy in ['lumi', 'user'] &&
+        data.status in ['active', 'completed', 'archived'] &&
+        isValidOptionalString(data, 'description', 0, 1000) &&
+        isValidOptionalString(data, 'reason', 0, 1000) &&
+        isValidOptionalString(data, 'subject', 0, 100) &&
+        isValidOptionalString(data, 'topic', 0, 150) &&
+        isValidOptionalString(data, 'examId', 0, 200) &&
+        isValidOptionalList(data, 'examIds', 20) &&
+        (!('category' in data) || data.category == null || isValidExamCategory(data.category)) &&
+        (!('completedAt' in data) || data.completedAt == null || isValidDateString(data.completedAt));
+    }
+
+    // Validate TopicBank document
+    function isValidTopicBank(data, bankId) {
+      let requiredFields = [
+        'id', 'name', 'subject', 'questions', 'createdAt', 'updatedAt'
+      ];
+      let allowedFields = [
+        'id', 'name', 'subject', 'description', 'questions', 'createdAt', 'updatedAt'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        validStringLength(data.id, 1, 200) &&
+        data.id == bankId &&
+        validStringLength(data.name, 1, 300) &&
+        validStringLength(data.subject, 1, 100) &&
+        isValidOptionalString(data, 'description', 0, 1000) &&
+        isValidList(data.questions, 500) &&
+        isValidDateString(data.createdAt) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    // Validate MoodLog document
+    function isValidMoodLog(data, dateId) {
+      let requiredFields = ['id', 'date', 'mood', 'createdAt'];
+      let allowedFields = ['id', 'date', 'mood', 'note', 'lumiReply', 'createdAt'];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidLocalDateString(data.id) &&
+        data.id == dateId &&
+        isValidLocalDateString(data.date) &&
+        data.mood in ['great', 'good', 'okay', 'tired', 'stressed'] &&
+        isValidOptionalString(data, 'note', 0, 1000) &&
+        isValidOptionalString(data, 'lumiReply', 0, 5000) &&
+        isValidDateString(data.createdAt);
+    }
+
+    // Validate MistakeItem document
+    function isValidMistake(data, mistakeId) {
+      let requiredFields = [
+        'id', 'examId', 'examTitle', 'subject', 'topic', 'question',
+        'lastUserAnswer', 'wrongCount', 'status', 'lastWrongAt', 'createdAt'
+      ];
+      let allowedFields = [
+        'id', 'examId', 'examTitle', 'subject', 'topic', 'question',
+        'lastUserAnswer', 'wrongCount', 'status', 'personalNote',
+        'lastWrongAt', 'masteredAt', 'createdAt'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        validStringLength(data.id, 1, 250) &&
+        data.id == mistakeId &&
+        validStringLength(data.examId, 1, 200) &&
+        validStringLength(data.examTitle, 1, 300) &&
+        validStringLength(data.subject, 1, 100) &&
+        validStringLength(data.topic, 1, 200) &&
+        isValidBoundedMap(data.question, 30) &&
+        validStringLength(data.lastUserAnswer, 0, 2000) &&
+        isNumberInRange(data.wrongCount, 1, 1000) &&
+        data.status in ['active', 'mastered'] &&
+        isValidOptionalString(data, 'personalNote', 0, 2000) &&
+        isValidDateString(data.lastWrongAt) &&
+        (!('masteredAt' in data) || data.masteredAt == null || isValidDateString(data.masteredAt)) &&
+        isValidDateString(data.createdAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profile: strictly allowlisted owner-only, singleton 'main' document, no delete
+    match /users/{userId}/profile/{docId} {
+      allow read: if isAllowedOwner(userId) && docId == 'main';
+      allow create: if isAllowedOwner(userId) &&
+        docId == 'main' &&
+        uidUnchanged() &&
+        isValidProfile(request.resource.data);
+      allow update: if isAllowedOwner(userId) &&
+        docId == 'main' &&
+        uidNotModified() &&
+        isValidProfile(request.resource.data);
+      allow delete: if false;
+    }
+
+    // User exams: strictly allowlisted owner-only CRUD with schema validation
+    match /users/{userId}/exams/{examId} {
+      allow read: if isAllowedOwner(userId);
+      allow create: if isAllowedOwner(userId) &&
+        uidUnchanged() &&
+        isValidExam(request.resource.data, examId);
+      allow update: if isAllowedOwner(userId) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['id', 'createdAt']) &&
+        isValidExam(request.resource.data, examId);
+      allow delete: if isAllowedOwner(userId);
+    }
+
+    // User exam attempts: strictly allowlisted owner-only read/create/update (only aiFeedback mutable on update), no delete
+    match /users/{userId}/attempts/{attemptId} {
+      allow read: if isAllowedOwner(userId);
+      allow create: if isAllowedOwner(userId) &&
+        uidUnchanged() &&
+        isValidAttempt(request.resource.data, attemptId);
+      allow update: if isAllowedOwner(userId) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged([
+          'id', 'examId', 'examTitle', 'examCategory', 'examSubject',
+          'attemptNumber', 'score', 'correctCount', 'totalQuestions',
+          'durationSeconds', 'allowedSeconds', 'answers', 'topicStats',
+          'startedAt', 'completedAt'
+        ]) &&
+        isValidAttempt(request.resource.data, attemptId);
+      allow delete: if false;
+    }
+
+    // User study goals: strictly allowlisted owner-only CRUD with schema validation
+    match /users/{userId}/goals/{goalId} {
+      allow read: if isAllowedOwner(userId);
+      allow create: if isAllowedOwner(userId) &&
+        uidUnchanged() &&
+        isValidGoal(request.resource.data, goalId);
+      allow update: if isAllowedOwner(userId) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']) &&
+        isValidGoal(request.resource.data, goalId);
+      allow delete: if isAllowedOwner(userId);
+    }
+
+    // User topic question banks: strictly allowlisted owner-only CRUD with schema validation
+    match /users/{userId}/topicBanks/{bankId} {
+      allow read: if isAllowedOwner(userId);
+      allow create: if isAllowedOwner(userId) &&
+        uidUnchanged() &&
+        isValidTopicBank(request.resource.data, bankId);
+      allow update: if isAllowedOwner(userId) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['id', 'createdAt']) &&
+        isValidTopicBank(request.resource.data, bankId);
+      allow delete: if isAllowedOwner(userId);
+    }
+
+    // User daily mood check-ins: strictly allowlisted owner-only CRUD with schema validation
+    match /users/{userId}/moodLogs/{dateId} {
+      allow read: if isAllowedOwner(userId);
+      allow create: if isAllowedOwner(userId) &&
+        uidUnchanged() &&
+        isValidMoodLog(request.resource.data, dateId);
+      allow update: if isAllowedOwner(userId) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['id', 'date']) &&
+        isValidMoodLog(request.resource.data, dateId);
+      allow delete: if isAllowedOwner(userId);
+    }
+
+    // User mistake notebook: strictly allowlisted owner-only CRUD with schema validation
+    match /users/{userId}/mistakes/{mistakeId} {
+      allow read: if isAllowedOwner(userId);
+      allow create: if isAllowedOwner(userId) &&
+        uidUnchanged() &&
+        isValidMistake(request.resource.data, mistakeId);
+      allow update: if isAllowedOwner(userId) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['id', 'examId', 'createdAt']) &&
+        isValidMistake(request.resource.data, mistakeId);
+      allow delete: if isAllowedOwner(userId);
+    }
+
+    // ===============================================================
+    // Default Deny All Other Paths
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
