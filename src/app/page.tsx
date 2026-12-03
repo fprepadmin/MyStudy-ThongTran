@@ -16,7 +16,7 @@ import {
   Flag,
 } from "lucide-react";
 import { useStudy } from "@/context/StudyContext";
-import { CATEGORY_MAP } from "@/lib/constants";
+import { CATEGORY_MAP, isMistakeDrillExam } from "@/lib/constants";
 import {
   computeEffectiveStreak,
   formatMinutesLabel,
@@ -104,10 +104,17 @@ export default function DashboardPage() {
     return arr;
   }, [profile.streak.activeDates]);
 
-  const dailyGoalPct = Math.min(
-    100,
-    Math.round((stats.todayAttempts / Math.max(1, profile.dailyGoalExams)) * 100)
+  const readyExams = useMemo(
+    () =>
+      exams
+        .filter((e) => !isMistakeDrillExam(e))
+        .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "")),
+    [exams]
   );
+
+  // Giữ chuỗi chỉ cần hoàn thành 1 đề bất kỳ mỗi ngày
+  const streakDoneToday = studiedToday || stats.todayAttempts >= 1;
+  const streakRingPct = streakDoneToday ? 100 : 0;
 
   const achievements = useMemo(
     () => computeAchievements(attempts, profile, goals, mistakes),
@@ -265,21 +272,25 @@ export default function DashboardPage() {
                     {profile.streak.longest} ngày
                   </strong>{" "}
                   •{" "}
-                  {studiedToday
-                    ? "Đã điểm danh hôm nay!"
-                    : "Làm 1 đề hôm nay để giữ chuỗi!"}
+                  {streakDoneToday
+                    ? "Đã giữ chuỗi hôm nay!"
+                    : "Làm 1 đề bất kỳ hôm nay để giữ chuỗi!"}
                 </p>
               </div>
             </div>
 
             <div className="hidden sm:block">
               <ProgressRingSvg
-                percent={dailyGoalPct}
+                percent={streakRingPct}
                 size={76}
                 stroke={7}
-                color={dailyGoalPct >= 100 ? "#10B981" : "#F97316"}
-                label={`${stats.todayAttempts}/${profile.dailyGoalExams}`}
-                sublabel="Hôm nay"
+                color={streakDoneToday ? "#10B981" : "#F97316"}
+                label={
+                  streakDoneToday
+                    ? `${Math.max(1, stats.todayAttempts)} đề`
+                    : "0/1"
+                }
+                sublabel={streakDoneToday ? "Giữ chuỗi" : "Cần 1 đề"}
               />
             </div>
           </div>
@@ -394,12 +405,12 @@ export default function DashboardPage() {
               href="/exams"
               className="text-xs font-bold text-indigo-600 hover:text-indigo-700 inline-flex items-center gap-1"
             >
-              Xem tất cả ({exams.length})
+              Xem tất cả ({readyExams.length})
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
 
-          {exams.length === 0 ? (
+          {readyExams.length === 0 ? (
             <div className="text-center py-10 text-sm text-slate-500">
               Bạn chưa có đề nào. Hãy vào mục{" "}
               <Link
@@ -412,7 +423,7 @@ export default function DashboardPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {exams.slice(0, 4).map((exam) => {
+              {readyExams.slice(0, 4).map((exam) => {
                 const cat = CATEGORY_MAP[exam.category] || CATEGORY_MAP.KHAC;
                 const examAttempts = attempts.filter(
                   (a) => a.examId === exam.id

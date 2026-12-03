@@ -112,10 +112,15 @@ export const EXAM_CATEGORY_GROUPS: {
 ];
 
 /** Kiểm tra xem 1 đề có phải đề luyện tạm từ Sổ tay lỗi sai không (không tính vào Kho đề & Quản lý đề) */
-export function isMistakeDrillExam(exam: { id: string; tags?: string[] }): boolean {
+export function isMistakeDrillExam(exam: {
+  id: string;
+  title?: string;
+  tags?: string[];
+}): boolean {
   return (
     exam.id.startsWith("mistake-drill-") ||
-    (exam.tags || []).includes("Sổ tay lỗi sai")
+    (exam.tags || []).includes("Sổ tay lỗi sai") ||
+    (exam.title || "").trim().toLowerCase().startsWith("ôn tập sổ tay lỗi sai")
   );
 }
 
